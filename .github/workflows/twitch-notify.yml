@@ -1,0 +1,67 @@
+name: Twitch Live Notify
+
+on:
+  schedule:
+    # Monday-Saturday 19:00-21:00 Asia/Taipei (UTC+8), every 15 minutes.
+    - cron: "*/15 11-12 * * 1-6"
+    - cron: "0 13 * * 1-6"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (check Twitch only, do not send Discord messages)"
+        type: boolean
+        default: false
+      enable_role_ping:
+        description: "Ping the Discord role (requires DISCORD_ROLE_ID secret)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: twitch-live-notify
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Twitch and notify Discord
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+          DISCORD_ROLE_ID: ${{ secrets.DISCORD_ROLE_ID }}
+          TWITCH_LOGIN: ${{ secrets.TWITCH_LOGIN || vars.TWITCH_LOGIN }}
+          ENABLE_ROLE_PING: ${{ github.event_name == 'workflow_dispatch' && (inputs.enable_role_ping && 'true' || 'false') || (vars.ENABLE_ROLE_PING || 'false') }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/twitch_notify.py "${args[@]}"
+
+      - name: Persist notification state
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- state/twitch_state.json && git diff --cached --quiet -- state/twitch_state.json; then
+            echo "State unchanged; skip commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/twitch_state.json
+          git commit -m "Update Twitch notify state [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push
